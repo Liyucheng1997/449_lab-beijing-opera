@@ -1,9 +1,11 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { MASKS, COSTUMES, COLOR_MEANINGS } from './data.js';
+import { MASKS, COSTUMES, COLOR_MEANINGS, STEPS, ROLES } from './data.js';
+import { createStage } from './stage.js';
+import { buildScenery } from './scenery.js';
+import { prepare } from './looks.js';
+import * as gong from './gong.js';
 
 const $ = (s) => document.querySelector(s);
 const h = (tag, attrs = {}, ...kids) => {
@@ -17,439 +19,380 @@ const h = (tag, attrs = {}, ...kids) => {
   for (const c of kids.flat()) if (c != null) el.append(c.nodeType ? c : document.createTextNode(c));
   return el;
 };
+const FLOOR = 0.055, HEAD_Y = 1.70;
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-const state = {
-  mode: 'mask',
-  id: 'guanyu',
-  face: null, // 戏服模式下的换脸
-  gear: true,
-  beard: true,
-  flags: true,
-  rotate: true,
-  light: 'stage',
-};
+const state = { mode: 'mask', id: 'guanyu', face: null, gear: true, beard: true, flags: true, weapon: true, light: 'stage', step: 4, spots: false, spot: null };
+const listOf = (m = state.mode) => (m === 'mask' ? MASKS : COSTUMES);
+const item = () => listOf().find((x) => x.id === state.id);
 
-// ------------------------------------------------------------ three.js 舞台
 const canvas = $('#view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: false });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.NeutralToneMapping;
-renderer.toneMappingExposure = 1.0;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0d0d0f);
-const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-
-const camera = new THREE.PerspectiveCamera(30, 1, 0.01, 60);
-camera.position.set(-0.4, 0.1, 1.2);
-const controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true;
-controls.dampingFactor = 0.08;
-controls.autoRotate = true;
-controls.autoRotateSpeed = 0.7;
-controls.minDistance = 0.25;
-controls.maxDistance = 9;
-
-// 灯光
-const key = new THREE.SpotLight(0xfff1de, 0, 0, Math.PI / 7, 0.6, 1.2);
-key.castShadow = true;
-key.shadow.mapSize.set(2048, 2048);
-key.shadow.bias = -0.0002;
-key.shadow.normalBias = 0.01;
-const rim = new THREE.DirectionalLight(0xbcd4ff, 0);
-const fill = new THREE.HemisphereLight(0xfff6ea, 0x1a1410, 0);
-scene.add(key, key.target, rim, rim.target, fill);
-
-function applyLight() {
-  const r = currentRadius;
-  if (state.light === 'stage') {
-    scene.environmentIntensity = 0.45;
-    key.intensity = 38 * r * r;
-    rim.intensity = 2.2;
-    fill.intensity = 0.25;
-    scene.background.set(0x0b0b0d);
-  } else {
-    scene.environmentIntensity = 1.0;
-    key.intensity = 16 * r * r;
-    rim.intensity = 0.9;
-    fill.intensity = 0.7;
-    scene.background.set(0x1a1a1d);
-  }
-}
-
-// 地面阴影 + 头像底座
-const floor = new THREE.Mesh(new THREE.CircleGeometry(4, 64), new THREE.ShadowMaterial({ opacity: 0.45 }));
-floor.rotation.x = -Math.PI / 2;
-floor.receiveShadow = true;
-scene.add(floor);
-
-const pedestal = new THREE.Group();
-{
-  const lacquer = new THREE.MeshPhysicalMaterial({ color: 0x101010, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.08 });
-  const gold = new THREE.MeshStandardMaterial({ color: 0xd9a74a, metalness: 1, roughness: 0.3 });
-  const col = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.07, 0.2, 64), lacquer);
-  col.position.y = -0.215 - 0.1;
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.059, 0.004, 16, 80), gold);
-  ring.rotation.x = Math.PI / 2;
-  ring.position.y = -0.218;
-  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.14, 0.03, 80), lacquer);
-  base.position.y = -0.215 - 0.2 - 0.015;
-  const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.131, 0.003, 16, 120), gold);
-  ring2.rotation.x = Math.PI / 2;
-  ring2.position.y = -0.215 - 0.2;
-  for (const m of [col, base, ring, ring2]) { m.castShadow = true; m.receiveShadow = true; pedestal.add(m); }
-}
-scene.add(pedestal);
-
+const stage = createStage(canvas);
+const scenery = buildScenery(stage);
 const holder = new THREE.Group();
-scene.add(holder);
+holder.position.y = FLOOR;
+stage.turntable.add(holder);
+if (still) stage.rig.auto = false;
 
-// ------------------------------------------------------------ 模型加载
+// ------------------------------------------------------------ 载入
 const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
 const loader = new GLTFLoader().setDRACOLoader(draco);
 const cache = new Map();
-const HAIR_COLORS = { Hair_black: 0x0b0a0a, Hair_red: 0x8c0f0c, Hair_white: 0xe6e1d6, Hair_yellow: 0xe0b23a, Hair_redtassel: 0xa30d14, Hair_pink: 0xe07a90, Hair_gold: 0xd9a030, Hair_green: 0x1f7a44 };
-
-function prepare(root) {
-  root.traverse((o) => {
-    if (!o.isMesh) return;
-    o.castShadow = true;
-    o.receiveShadow = true;
-    const mats = Array.isArray(o.material) ? o.material : [o.material];
-    for (const m of mats) {
-      if (m.userData.prepped) continue;
-      m.userData.prepped = true;
-      if (/^(Hair_|Feather)/.test(m.name)) {
-        m.transparent = false;
-        m.alphaTest = 0.35;
-        m.alphaToCoverage = true;
-        m.depthWrite = true;
-        m.side = THREE.DoubleSide;
-        const base = m.name.split('.')[0];
-        if (HAIR_COLORS[base] !== undefined) m.color.setHex(HAIR_COLORS[base]);
-        o.castShadow = false;
-      }
-      if (/^(Cloth_|Satin|Skirt)/.test(m.name)) m.side = THREE.DoubleSide;
-      m.needsUpdate = true;
-    }
-  });
-  return root;
-}
-
+let progress = {};
 function load(url) {
   if (!cache.has(url)) {
-    cache.set(url, new Promise((res, rej) => loader.load(url, (g) => res(prepare(g.scene)), (e) => onProgress(e), rej)));
+    const p = new Promise((res, rej) => loader.load(url, (g) => res(prepare(g.scene)), (e) => { if (e.total) { progress[url] = e.loaded / e.total; drawBar(); } }, rej));
+    p.catch(() => cache.delete(url));
+    cache.set(url, p);
   }
-  return cache.get(url).then((s) => s.clone(true));
+  return cache.get(url);
 }
-
-let loadingTimer = 0;
-function onProgress(e) {
-  if (e.lengthComputable) $('#loadingText').textContent = `正在加载模型… ${Math.round((e.loaded / e.total) * 100)}%`;
+function drawBar() {
+  const v = wanted.map((u) => progress[u] ?? 0);
+  $('#bar').style.transform = `scaleX(${v.reduce((a, b) => a + b, 0) / Math.max(1, v.length)})`;
 }
-function setLoading(on) {
-  clearTimeout(loadingTimer);
-  if (on) loadingTimer = setTimeout(() => $('#loading').classList.add('show'), 120);
-  else { $('#loading').classList.remove('show'); $('#loadingText').textContent = '正在加载模型…'; }
-}
+let wanted = [], loadTimer = 0;
+const setLoading = (on) => {
+  clearTimeout(loadTimer);
+  if (on) loadTimer = setTimeout(() => $('#loading').classList.add('show'), 160);
+  else $('#loading').classList.remove('show', 'first');
+};
+$('#loading').classList.add('first');
 
-// ------------------------------------------------------------ 取景
-let homeView = null;
-let currentRadius = 1;
-
-function boxOf(obj, skip = /Lingzi|Kaoqi|Diao_Wing|Diao_Rod/) {
-  const box = new THREE.Box3();
-  obj.updateWorldMatrix(true, true);
-  obj.traverse((o) => {
-    if (!o.isMesh || !o.visible) return;
-    let p = o, hidden = false, skipped = false;
-    while (p) { if (!p.visible) hidden = true; if (skip.test(p.name)) skipped = true; p = p.parent; }
-    if (hidden || skipped) return;
-    box.expandByObject(o);
-  });
-  return box;
-}
-
-function frame(box, dir, pad = 1.12, targetShift = 0) {
-  const size = box.getSize(new THREE.Vector3());
-  const center = box.getCenter(new THREE.Vector3());
-  center.y += targetShift;
-  const vfov = THREE.MathUtils.degToRad(camera.fov);
-  const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
-  const dist = Math.max(size.y / 2 / Math.tan(vfov / 2), Math.max(size.x, size.z) / 2 / Math.tan(hfov / 2)) * pad + size.z / 2;
-  const d = dir.clone().normalize();
-  homeView = { pos: center.clone().addScaledVector(d, dist), target: center.clone() };
-  camera.position.copy(homeView.pos);
-  controls.target.copy(homeView.target);
-  camera.near = dist / 100;
-  camera.far = dist * 20;
-  camera.updateProjectionMatrix();
-  controls.minDistance = dist * 0.25;
-  controls.maxDistance = dist * 3;
-  // 灯光跟随尺度
-  currentRadius = Math.max(size.y, size.x) * 0.5 + 0.2;
-  const R = dist * 1.4;
-  key.position.set(center.x - R * 0.55, center.y + R * 0.9, center.z + R * 0.75);
-  key.target.position.copy(center);
-  key.distance = 0;
-  key.shadow.camera.near = R * 0.3;
-  key.shadow.camera.far = R * 3;
-  key.shadow.camera.updateProjectionMatrix();
-  rim.position.set(center.x + R * 0.6, center.y + R * 0.6, center.z - R);
-  rim.target.position.copy(center);
-  applyLight();
-}
-
-// ------------------------------------------------------------ 切换展示
-let token = 0;
-async function show() {
+// ------------------------------------------------------------ 换人
+let token = 0, current = null;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function show({ keepView = false } = {}) {
   const my = ++token;
-  setLoading(true);
-  let group;
+  closeSpot(true);
+  const c = state.mode === 'costume' ? item() : null;
+  const headUrl = `models/head_${c ? state.face || c.head : state.id}.glb`;
+  wanted = c ? [`models/costume_${state.id}.glb`, headUrl] : [headUrl];
+  setLoading(wanted.some((u) => (progress[u] ?? 0) < 1));
+  if (current) stage.setDim(0);
+  let head, body;
   try {
-    if (state.mode === 'mask') {
-      group = await load(`models/head_${state.id}.glb`);
-    } else {
-      const c = COSTUMES.find((x) => x.id === state.id);
-      const face = state.face || c.head;
-      const [body, head] = await Promise.all([load(`models/costume_${state.id}.glb`), load(`models/head_${face}.glb`)]);
-      group = body;
-      const socket = body.getObjectByName('HeadSocket');
-      (socket || body).add(head);
-    }
+    [head, body] = await Promise.all([load(headUrl), c ? load(wanted[0]) : null, current ? wait(230) : null]);
   } catch (err) {
     console.error(err);
-    if (my === token) { $('#loadingText').textContent = '模型加载失败，请刷新重试'; }
+    if (my === token) { $('#loadingText').textContent = '模型没有加载成功，请刷新重试'; $('#loading').classList.add('show'); }
     return;
   }
   if (my !== token) return;
   holder.clear();
-  holder.add(group);
-  pedestal.visible = state.mode === 'mask';
-  floor.position.y = state.mode === 'mask' ? -0.215 - 0.23 : 0;
-  applyVisibility();
-  if (state.mode === 'mask') {
-    const b = boxOf(group);
-    b.min.y = Math.max(b.min.y, -0.5);
-    frame(b, new THREE.Vector3(-0.32, 0.08, 1), 1.1);
+  if (c) {
+    const socket = body.getObjectByName('HeadSocket');
+    socket.clear();
+    head.position.set(0, 0, 0);
+    socket.add(head);
+    holder.add(body);
   } else {
-    frame(boxOf(group, /Lingzi/), new THREE.Vector3(-0.35, 0.12, 1), 1.06);
+    head.position.set(0, HEAD_Y, 0);
+    holder.add(head);
   }
+  current = { head, body };
+  scenery.setMode(!c);
+  applyVisibility();
+  applyStep();
+  buildSpots();
+  if (!keepView) reframe(true);
   setLoading(false);
+  stage.setDim(1);
+  if (!keepView) gong.play('liangxiang');
 }
 
-function nodes(re) {
-  const out = [];
-  holder.traverse((o) => { if (re.test(o.name)) out.push(o); });
-  return out;
+const FRAMES = {
+  mask: { y: 1.655, h: 0.64, w: 0.60, r: 0.46, pitch: 0.045, yaw: 0.36 },
+  'mask:baozheng': { w: 0.80 }, 'mask:caocao': { w: 0.80, yaw: 0.28 }, 'mask:sunwukong': { y: 1.72, h: 0.78 }, 'mask:xiangyu': { y: 1.69, h: 0.72 },
+  'mask:yangguifei': { yaw: 0.30 }, 'mask:zhangfei': { yaw: 0.30 }, 'mask:douerdun': { yaw: 0.30 },
+  costume: { y: 1.03, h: 2.06, w: 1.7, r: 1.12, pitch: 0.03, yaw: 0.22 },
+  'costume:guanyu': { y: 1.10, h: 2.26, w: 1.95, yaw: 0.16 }, 'costume:xiangyu': { y: 1.17, h: 2.44, w: 2.1, yaw: 0.24 }, 'costume:sunwukong': { y: 1.18, h: 2.46, w: 1.9, yaw: 0.12 }, 'costume:yangguifei': { yaw: 0.1 },
+};
+function reframe(enter = false) {
+  const f = { ...FRAMES[state.mode], ...FRAMES[`${state.mode}:${state.id}`] };
+  const r = canvas.getBoundingClientRect(), i = insets();
+  const vh = Math.max(0.3, (r.height - i.t - i.b) / r.height), vw = Math.max(0.3, (r.width - i.l - i.r) / r.width);
+  const tan = Math.tan(THREE.MathUtils.degToRad(stage.camera.fov / 2));
+  const dist = Math.max(f.h / 2 / tan / vh, f.w / 2 / tan / (r.width / r.height) / vw);
+  stage.setInset(i);
+  stage.frame({ target: new THREE.Vector3(0, f.y + FLOOR, 0), dist, pitch: f.pitch, yaw: f.yaw, radius: f.r, min: dist * 0.18, max: dist * 1.18 });
+  if (enter) {
+    // 亮相：转台带着人转上半圈，定在四分之三侧
+    stage.rig.yaw = f.yaw - (still ? 0 : 2.3);
+    stage.rig.goalYaw = f.yaw;
+    stage.rig.vyaw = 0;
+    stage.rig.hold = 4;
+  }
+}
+function insets() {
+  const w = innerWidth;
+  if (w <= 860) return { l: 0, r: 0, t: 60, b: state.mode === 'mask' ? 190 : 170 };
+  return { l: 70, r: 210, t: 58, b: w > 1240 ? (state.mode === 'mask' ? 96 : 118) : 168 };
 }
 
+function nodes(re) { const out = []; holder.traverse((o) => { if (re.test(o.name)) out.push(o); }); return out; }
 function applyVisibility() {
-  for (const n of nodes(/^Headgear/)) n.visible = state.gear;
-  for (const n of nodes(/^Beard/)) n.visible = state.beard;
-  for (const n of nodes(/^Kaoqi/)) n.visible = state.flags;
+  const bare = state.mode === 'mask' && state.step < 4;
+  for (const n of nodes(/^Headgear$/)) n.visible = state.gear && !bare;
+  for (const n of nodes(/^Beard$/)) n.visible = state.beard && !bare;
+  for (const n of nodes(/^Kaoqi$/)) n.visible = state.flags;
+  for (const n of nodes(/^Weapon$/)) n.visible = state.weapon;
+  for (const n of nodes(/^Bust$/)) n.visible = state.mode === 'mask';
 }
+
+// ------------------------------------------------------------ 勾脸步骤
+const texLoader = new THREE.TextureLoader();
+const stepTex = new Map();
+function applyStep() {
+  if (!current) return;
+  const id = state.mode === 'mask' ? state.id : null;
+  current.head.traverse((o) => {
+    if (!o.isMesh || !/^Face_/.test(o.material.name)) return;
+    const m = o.material;
+    m.userData.full ??= { map: m.map, normalMap: m.normalMap, roughnessMap: m.roughnessMap, metalnessMap: m.metalnessMap };
+    const full = m.userData.full;
+    if (!id || state.step === 4) { Object.assign(m, full); m.metalness = 1; } else {
+      const k = `${id}_s${state.step}`;
+      if (!stepTex.has(k)) { const t = texLoader.load(`textures/face_${k}.webp`); t.flipY = false; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; stepTex.set(k, t); }
+      Object.assign(m, { map: stepTex.get(k), normalMap: null, roughnessMap: null, metalnessMap: null });
+      m.metalness = 0; m.roughness = 0.46;
+    }
+    m.needsUpdate = true;
+  });
+}
+function setStep(n) {
+  state.step = n;
+  applyVisibility();
+  applyStep();
+  renderSteps();
+  gong.play('small');
+}
+function renderSteps() {
+  const s = $('#steps');
+  s.innerHTML = '';
+  for (const it of STEPS) s.append(h('button', { class: it.n === state.step ? 'active' : '', 'aria-pressed': String(it.n === state.step), onclick: () => setStep(it.n) }, it.t));
+  s.append(h('span', {}, STEPS[state.step - 1].d));
+}
+
+// ------------------------------------------------------------ 讲解热点
+let spots = [];
+const spotLayer = $('#spots');
+function buildSpots() {
+  spotLayer.innerHTML = '';
+  spots = [];
+  const c = state.mode === 'costume' ? item() : null;
+  $('#spotBtn').style.display = c ? '' : 'none';
+  if (!c) return;
+  for (const [k, [t, d]] of Object.entries(c.spots)) {
+    const a = current.body.getObjectByName(`A_${k}`);
+    if (!a) continue;
+    const el = h('button', { class: 'spot', onclick: () => openSpot(spots.findIndex((s) => s.k === k)) }, h('b', {}, t));
+    spotLayer.append(el);
+    spots.push({ k, t, d, a, el });
+  }
+  spotLayer.classList.toggle('off', !state.spots);
+}
+const v3 = new THREE.Vector3(), q3 = new THREE.Vector3();
+stage.onUpdate(() => {
+  if (!state.spots || !spots.length) return;
+  const w = canvas.clientWidth, hh = canvas.clientHeight;
+  spots.forEach((s, i) => {
+    s.a.getWorldPosition(v3);
+    q3.set(v3.x, 0, v3.z);
+    const front = q3.lengthSq() < 0.01 ? 1 : q3.normalize().z;   // 转到背面就隐去
+    v3.project(stage.camera);
+    s.el.style.transform = `translate(${((v3.x + 1) / 2) * w}px, ${((1 - v3.y) / 2) * hh}px)`;
+    const on = front > -0.15 && Math.abs(v3.x) < 0.98 && Math.abs(v3.y) < 0.98;
+    s.el.classList.toggle('show', on && state.spot === null);
+    s.el.classList.toggle('dim', on && state.spot !== null && state.spot !== i);
+    s.el.classList.toggle('active', state.spot === i);
+    if (state.spot === i) s.el.classList.add('show');
+    s.el.style.pointerEvents = on ? 'auto' : 'none';
+  });
+});
+function openSpot(i) {
+  i = (i + spots.length) % spots.length;
+  state.spot = i;
+  const s = spots[i];
+  $('#spotTitle').textContent = s.t;
+  $('#spotText').textContent = s.d;
+  $('#spotCount').textContent = `${i + 1} / ${spots.length}`;
+  $('#spotCard').hidden = false;
+  document.body.classList.add('reading');
+  const p = s.a.getWorldPosition(new THREE.Vector3());
+  stage.turntable.worldToLocal(p);
+  const yaw = Math.hypot(p.x, p.z) < 0.08 ? 0 : -Math.atan2(p.x, p.z) * 0.8;
+  const w = p.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+  stage.flyTo(new THREE.Vector3(w.x * 0.9, p.y, 0), { yaw, dist: innerWidth <= 860 ? 2.6 : 1.9, pitch: 0.06 });
+  gong.play('small');
+}
+function closeSpot(silent) {
+  if (state.spot === null) return;
+  state.spot = null;
+  $('#spotCard').hidden = true;
+  document.body.classList.remove('reading');
+  if (!silent) reframe();
+  stage.rig.hold = 2;
+}
+$('#spotClose').onclick = () => closeSpot();
+$('#spotPrev').onclick = () => openSpot(state.spot - 1);
+$('#spotNext').onclick = () => openSpot(state.spot + 1);
+function setSpots(on) {
+  state.spots = on;
+  if (!on) closeSpot();
+  spotLayer.classList.toggle('off', !on);
+  $('#spotBtn').classList.toggle('on', on);
+}
+$('#spotBtn').onclick = () => setSpots(!state.spots);
 
 // ------------------------------------------------------------ 界面
-const HERO = {
-  mask: { kicker: 'LIAN PU · 脸谱', title: '一张脸，就是一个<span class="hl">性格</span>', lede: '拖动旋转、滚轮缩放。每一张脸谱都绘制在真实比例的头部模型上，配好盔头与髯口，可以随时摘下来细看。', gal: '八张脸谱', galK: 'MASKS' },
-  costume: { kicker: 'XI FU · 戏服', title: '宁穿破，不穿<span class="hl">错</span>', lede: '蟒、靠、女蟒、猴衣——每一件都按穿戴规矩搭好盔头与髯口。还可以给戏服“换脸”，看看张飞穿上绿蟒是什么样子。', gal: '五套戏服', galK: 'COSTUMES' },
-};
-
-function renderHero() {
-  const c = HERO[state.mode];
-  $('#kicker').textContent = c.kicker;
-  $('#heroTitle').innerHTML = c.title;
-  $('#heroLede').textContent = c.lede;
-  $('#galTitle').textContent = c.gal;
-  $('#galKicker').textContent = c.galK;
-  document.body.classList.toggle('costume-mode', state.mode === 'costume');
-  $('#meaning').style.display = state.mode === 'mask' ? '' : 'none';
-  for (const b of document.querySelectorAll('#modeSeg button')) b.classList.toggle('active', b.dataset.mode === state.mode);
+function renderPlaque() {
+  const it = item(), m = MASKS.find((x) => x.id === state.id);
+  $('#plaqueName').textContent = state.mode === 'mask' ? it.name : it.wearer;
+  $('#plaqueStamp').textContent = state.mode === 'mask' ? it.type : it.name;
+  $('#plaqueMotto').textContent = state.mode === 'mask' ? m.motto : it.pose;
+  const p = $('#plaque');
+  p.classList.remove('in'); void p.offsetWidth; p.classList.add('in');
 }
-
 function renderGrid() {
-  const grid = $('#grid');
-  grid.innerHTML = '';
-  const list = state.mode === 'mask' ? MASKS : COSTUMES;
-  for (const it of list) {
-    const img = h('img', { src: `thumbs/${state.mode === 'mask' ? 'head' : 'costume'}_${it.id}.webp`, alt: it.name, loading: 'lazy' });
-    img.onerror = () => { img.onerror = null; img.src = img.src.replace('.webp', '.png'); };
-    const tile = h('button', { class: 'tile' + (it.id === state.id ? ' active' : ''), onclick: () => select(it.id) },
-      h('div', { class: 'tile-img' }, img),
-      h('div', { class: 'tile-meta' },
-        h('div', { class: 'tile-name' }, state.mode === 'mask' ? it.name : `${it.name} · ${it.wearer}`),
-        h('div', { class: 'tile-sub' }, state.mode === 'mask' ? it.type : it.category)));
-    grid.append(tile);
+  const g = $('#grid');
+  g.innerHTML = '';
+  for (const it of listOf()) {
+    const name = state.mode === 'mask' ? it.name : it.wearer;
+    g.append(h('button', { class: 'tile' + (it.id === state.id ? ' active' : ''), 'data-id': it.id, title: `${name} · ${state.mode === 'mask' ? it.type : it.name}`, onclick: () => select(it.id) },
+      h('img', { src: `thumbs/${state.mode === 'mask' ? 'head' : 'costume'}_${it.id}.webp`, alt: '' }), h('span', {}, name)));
   }
 }
-
 function renderInfo() {
-  const info = $('#info');
-  info.style.animation = 'none';
-  void info.offsetWidth;
-  info.style.animation = '';
-  const facts = $('#facts');
-  facts.innerHTML = '';
-  const row = (k, v) => facts.append(h('dt', {}, k), h('dd', {}, v));
-  const tags = (arr) => h('div', { class: 'tags' }, arr.map((t) => h('span', { class: 'tag' }, t)));
+  const it = item(), f = $('#facts');
+  f.innerHTML = '';
+  const row = (k, v) => f.append(h('dt', {}, k), h('dd', {}, v));
+  $('#infoSwatch').style.background = it.swatch;
+  $('#infoDesc').textContent = it.desc;
   if (state.mode === 'mask') {
-    const m = MASKS.find((x) => x.id === state.id);
-    $('#infoSwatch').style.background = m.swatch;
-    $('#infoType').textContent = m.type;
-    $('#infoName').textContent = m.name;
-    row('行当', m.role);
-    row('主色', h('div', { class: 'tags' }, m.colors.map((c) => h('span', { class: 'tag' }, c))));
-    row('穿戴', m.gear);
-    row('剧目', tags(m.plays.map((p) => `《${p}》`)));
-    $('#infoDesc').textContent = m.desc;
+    $('#infoType').textContent = it.type;
+    row('行当', it.role); row('穿戴', it.gear);
   } else {
-    const c = COSTUMES.find((x) => x.id === state.id);
-    $('#infoSwatch').style.background = c.swatch;
-    $('#infoType').textContent = c.category;
-    $('#infoName').textContent = `${c.name} · ${c.wearer}`;
-    row('构件', tags(c.parts));
-    row('剧目', tags(c.plays.map((p) => `《${p}》`)));
-    $('#infoDesc').textContent = c.desc;
+    $('#infoType').textContent = `${it.name} · ${it.category}`;
+    row('身段', it.pose);
   }
+  row('剧目', it.plays.map((p) => `《${p}》`).join(''));
   renderToggles();
 }
-
 function sw(label, prop) {
   const b = h('button', { class: 'switch' + (state[prop] ? ' on' : ''), role: 'switch', 'aria-checked': String(state[prop]), 'aria-label': label });
-  b.onclick = () => { state[prop] = !state[prop]; b.classList.toggle('on', state[prop]); b.setAttribute('aria-checked', String(state[prop])); applyVisibility(); };
+  b.onclick = () => {
+    state[prop] = !state[prop];
+    b.classList.toggle('on', state[prop]);
+    b.setAttribute('aria-checked', String(state[prop]));
+    if (state.mode === 'mask' && state.step < 4 && state[prop]) setStep(4);
+    applyVisibility();
+  };
   return h('div', { class: 'toggle' }, h('span', {}, label), b);
 }
-
 function renderToggles() {
   const t = $('#toggles');
   t.innerHTML = '';
-  const noBeard = ['sunwukong', 'yangguifei'];
-  if (state.mode === 'mask') {
-    t.append(sw('盔头 / 头饰', 'gear'));
-    if (!noBeard.includes(state.id)) t.append(sw('髯口', 'beard'));
-  } else {
-    const c = COSTUMES.find((x) => x.id === state.id);
-    const sel = h('select', { class: 'select', 'aria-label': '换脸' }, MASKS.map((m) => {
-      const o = h('option', { value: m.id }, `${m.name} · ${m.type}`);
-      if ((state.face || c.head) === m.id) o.selected = true;
+  const c = state.mode === 'costume' ? item() : null;
+  const face = c ? state.face || c.head : state.id;
+  if (c) {
+    const sel = h('select', { class: 'select', 'aria-label': '换一张脸' }, MASKS.map((m) => {
+      const o = h('option', { value: m.id }, m.name);
+      if (face === m.id) o.selected = true;
       return o;
     }));
-    sel.onchange = () => { state.face = sel.value === c.head ? null : sel.value; show(); syncHash(); };
-    t.append(h('div', { class: 'toggle' }, h('span', {}, '换脸'), sel));
-    t.append(sw('盔头 / 头饰', 'gear'));
-    t.append(sw('髯口', 'beard'));
-    if (state.id === 'xiangyu') t.append(sw('靠旗', 'flags'));
+    sel.onchange = () => { state.face = sel.value === c.head ? null : sel.value; renderToggles(); show({ keepView: true }); syncHash(); };
+    t.append(h('div', { class: 'toggle' }, h('span', {}, '换一张脸'), sel));
   }
+  t.append(sw(face === 'yangguifei' ? '凤冠' : '盔头', 'gear'));
+  if (!['sunwukong', 'yangguifei'].includes(face)) t.append(sw('髯口', 'beard'));
+  if (state.id === 'xiangyu' && c) t.append(sw('靠旗', 'flags'));
+  const w = c && { guanyu: '青龙偃月刀', xiangyu: '霸王枪', sunwukong: '金箍棒', yangguifei: '折扇' }[state.id];
+  if (w) t.append(sw(w, 'weapon'));
 }
-
-function renderColors() {
-  $('#colors').append(...COLOR_MEANINGS.map((c) => h('div', { class: 'color-card' },
-    h('div', { class: 'color-chip', style: `background:${c.c}` }),
-    h('div', { class: 'color-name' }, c.n),
-    h('div', { class: 'color-mean' }, c.m),
-    h('div', { class: 'color-eg' }, `例：${c.e}`))));
+function renderPage() {
+  $('#colors').append(...COLOR_MEANINGS.map((c) => h('div', { class: 'color-card' + (/^#(ef|d6|c9)/.test(c.c) ? ' light' : ''), style: `background:${c.c}` },
+    h('div', { class: 'color-name' }, c.n), h('div', { class: 'color-mean' }, c.m), h('div', { class: 'color-eg' }, c.e))));
+  $('#roles').append(...ROLES.map((r) => h('div', { class: 'role' }, h('b', {}, r.c), h('p', {}, r.d), h('small', {}, r.e.join('、')))));
 }
 
 function select(id) {
   if (id === state.id) return;
-  state.id = id;
-  state.face = null;
-  for (const el of document.querySelectorAll('.tile')) el.classList.remove('active');
-  const list = state.mode === 'mask' ? MASKS : COSTUMES;
-  document.querySelectorAll('.tile')[list.findIndex((x) => x.id === id)]?.classList.add('active');
-  renderInfo();
-  show();
-  syncHash();
-  if (innerWidth < 960) $('#stage').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  Object.assign(state, { id, face: null, step: 4 });
+  document.querySelectorAll('.tile').forEach((el) => el.classList.toggle('active', el.dataset.id === id));
+  renderPlaque(); renderInfo(); renderSteps(); show(); syncHash(); prefetch();
 }
-
 function setMode(mode) {
   if (mode === state.mode) return;
   state.mode = mode;
-  const list = mode === 'mask' ? MASKS : COSTUMES;
-  if (!list.some((x) => x.id === state.id)) state.id = list[0].id;
-  state.face = null;
-  renderHero();
-  renderGrid();
-  renderInfo();
-  show();
-  syncHash();
+  if (!listOf().some((x) => x.id === state.id)) state.id = listOf()[0].id;
+  Object.assign(state, { face: null, step: 4 });
+  renderAll(); show(); syncHash();
 }
-
+function renderAll() {
+  document.body.classList.toggle('costume-mode', state.mode === 'costume');
+  for (const b of document.querySelectorAll('#modeSeg button')) { b.classList.toggle('active', b.dataset.mode === state.mode); b.setAttribute('aria-selected', String(b.dataset.mode === state.mode)); }
+  renderPlaque(); renderGrid(); renderInfo(); renderSteps();
+}
 function syncHash() {
   const f = state.mode === 'costume' && state.face ? `/${state.face}` : '';
   history.replaceState(null, '', `#${state.mode}/${state.id}${f}`);
 }
-
 function readHash() {
   const [mode, id, face] = location.hash.replace('#', '').split('/');
-  if (mode === 'mask' || mode === 'costume') state.mode = mode;
-  const list = state.mode === 'mask' ? MASKS : COSTUMES;
-  if (list.some((x) => x.id === id)) state.id = id;
-  if (state.mode === 'costume' && MASKS.some((m) => m.id === face)) state.face = face;
+  if (mode !== 'mask' && mode !== 'costume') return false;
+  state.mode = mode;
+  if (listOf().some((x) => x.id === id)) state.id = id;
+  state.face = mode === 'costume' && MASKS.some((m) => m.id === face) ? face : null;
+  return true;
+}
+function prefetch() {
+  const l = listOf(), i = l.findIndex((x) => x.id === state.id), n = l[(i + 1) % l.length];
+  (window.requestIdleCallback || ((f) => setTimeout(f, 1500)))(() => load(`models/${state.mode === 'mask' ? 'head' : 'costume'}_${n.id}.glb`).catch(() => {}));
 }
 
-// 控件
 for (const b of document.querySelectorAll('#modeSeg button')) b.onclick = () => setMode(b.dataset.mode);
 for (const b of document.querySelectorAll('#lightSeg button')) b.onclick = () => {
   state.light = b.dataset.light;
-  for (const x of document.querySelectorAll('#lightSeg button')) x.classList.toggle('active', x === b);
-  applyLight();
+  stage.setLook(state.light);
+  document.querySelectorAll('#lightSeg button').forEach((x) => x.classList.toggle('active', x === b));
 };
-$('#rotBtn').onclick = () => { state.rotate = !state.rotate; controls.autoRotate = state.rotate; $('#rotBtn').classList.toggle('active', state.rotate); };
-$('#resetBtn').onclick = () => { if (!homeView) return; camera.position.copy(homeView.pos); controls.target.copy(homeView.target); };
+$('#rotBtn').onclick = () => { stage.rig.auto = !stage.rig.auto; stage.rig.hold = 0; $('#rotBtn').classList.toggle('on', stage.rig.auto); };
+$('#rotBtn').classList.toggle('on', stage.rig.auto);
+$('#resetBtn').onclick = () => { closeSpot(true); reframe(); stage.reset(); };
+$('#infoBtn').onclick = () => $('#info').classList.toggle('open');
+$('#infoGrip').onclick = () => $('#info').classList.remove('open');
+$('#downBtn').onclick = (e) => { e.preventDefault(); $('#read').scrollIntoView(); };
+$('#soundBtn').onclick = () => { gong.setEnabled(!gong.enabled); $('#soundBtn').classList.toggle('on', gong.enabled); $('#soundBtn').setAttribute('aria-pressed', String(gong.enabled)); gong.play('liangxiang'); };
 $('#shotBtn').onclick = () => {
-  renderer.render(scene, camera);
-  const name = state.mode === 'mask' ? MASKS.find((m) => m.id === state.id).name : COSTUMES.find((m) => m.id === state.id).wearer;
-  const a = h('a', { download: `京剧-${name}.png`, href: canvas.toDataURL('image/png') });
-  a.click();
+  const n = state.mode === 'mask' ? item().name : `${item().wearer}-${item().name}`;
+  h('a', { download: `京剧-${n}.png`, href: stage.snapshot() }).click();
 };
 $('#themeBtn').onclick = () => {
-  const dark = document.documentElement.dataset.theme !== 'dark';
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  try { localStorage.setItem('theme', dark ? 'dark' : 'light'); } catch (e) {}
+  const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('theme', t); } catch (e) {}
 };
-controls.addEventListener('start', () => { controls.autoRotate = false; });
-controls.addEventListener('end', () => { setTimeout(() => { controls.autoRotate = state.rotate; }, 2500); });
-
-function resize() {
-  const r = canvas.parentElement.getBoundingClientRect();
-  renderer.setSize(r.width, r.height, false);
-  camera.aspect = r.width / r.height;
-  camera.updateProjectionMatrix();
-}
-new ResizeObserver(resize).observe(canvas.parentElement);
-
-renderer.setAnimationLoop(() => {
-  controls.update();
-  renderer.render(scene, camera);
+stage.setTap(() => { $('#info').classList.remove('open'); if (state.spot !== null) closeSpot(); });
+addEventListener('keydown', (e) => {
+  if (/SELECT|INPUT/.test(e.target.tagName)) return;
+  if (e.key === 'Escape') closeSpot();
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  const d = e.key === 'ArrowRight' ? 1 : -1;
+  if (state.spot !== null) return openSpot(state.spot + d);
+  const l = listOf();
+  select(l[(l.findIndex((x) => x.id === state.id) + d + l.length) % l.length].id);
 });
-
+new ResizeObserver(() => { const r = canvas.getBoundingClientRect(); stage.resize(r.width, r.height); if (current && state.spot === null) reframe(); }).observe(canvas);
+new IntersectionObserver(([e]) => stage.setRunning(e.isIntersecting)).observe(canvas);
 addEventListener('hashchange', () => {
-  const before = `${state.mode}/${state.id}/${state.face}`;
-  readHash();
-  if (`${state.mode}/${state.id}/${state.face}` === before) return;
-  renderHero();
-  renderGrid();
-  renderInfo();
-  show();
+  const k = () => `${state.mode}/${state.id}/${state.face}`, b = k();
+  if (readHash() && k() !== b) { state.step = 4; renderAll(); show(); }
 });
 
 readHash();
-renderHero();
-renderGrid();
-renderInfo();
-renderColors();
-resize();
-show();
-
-// 空闲时预取其它模型
-const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1500));
-idle(() => {
-  for (const m of MASKS) load(`models/head_${m.id}.glb`).catch(() => {});
-});
+renderPage();
+renderAll();
+{ const r = canvas.getBoundingClientRect(); stage.resize(r.width, r.height); }
+show().then(prefetch);
+window.__stage = { stage, state, scenery, setSpots, openSpot, setStep };

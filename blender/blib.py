@@ -3,6 +3,7 @@ import math
 import os
 import bpy
 import mathutils
+import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEX = os.path.join(ROOT, "build", "tex")
@@ -110,7 +111,7 @@ def pbr(name, color=(0.8, 0.8, 0.8, 1), rough=0.5, metal=0.0, base_tex=None, rou
         bsdf.inputs["Emission Color"].default_value = emission
         bsdf.inputs["Emission Strength"].default_value = 1.0
     if alpha_tex:
-        m.blend_method = "CLIP" if alpha_clip else "HASHED" if hasattr(m, "blend_method") else None
+        
         try:
             m.surface_render_method = "DITHERED"
         except Exception:
@@ -199,7 +200,78 @@ def export_glb(path, objects):
         export_yup=True,
         export_draco_mesh_compression_enable=True,
         export_draco_mesh_compression_level=6,
-        export_image_format="JPEG",
-        export_jpeg_quality=88,
+        export_image_format="WEBP",
+        export_image_quality=86,
+        export_vertex_color="ACTIVE",
+        export_all_vertex_colors=False,
         export_materials="EXPORT",
     )
+
+
+def np_mesh(name, verts, faces, uvs=None, smooth=True, parent=None):
+    """numpy 数组直接建网格（四边或三角面，逐顶点 UV）。"""
+    faces = np.asarray(faces, np.int32)
+    k = faces.shape[1]
+    me = bpy.data.meshes.new(name)
+    me.vertices.add(len(verts))
+    me.vertices.foreach_set("co", np.asarray(verts, np.float32).ravel())
+    me.loops.add(faces.size)
+    me.loops.foreach_set("vertex_index", faces.ravel())
+    me.polygons.add(len(faces))
+    me.polygons.foreach_set("loop_start", np.arange(len(faces), dtype=np.int32) * k)
+    me.update(calc_edges=True)
+    if uvs is not None:
+        me.uv_layers.new(name="UVMap").data.foreach_set("uv", np.asarray(uvs, np.float32)[faces.ravel()].ravel())
+    if smooth:
+        me.shade_smooth()
+    ob = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(ob)
+    ob.parent = parent
+    return ob
+
+
+def head_studio():
+    area, _ = studio(bg=(0.035, 0.03, 0.03))
+    area("key", (-0.75, -1.1, 0.75), 0.45, 38, (1.0, 0.93, 0.84))
+    area("fill", (1.2, -0.9, 0.0), 1.2, 9, (0.85, 0.9, 1.0))
+    area("rimL", (-0.9, 0.9, 0.5), 0.5, 40, (1.0, 0.82, 0.6))
+    area("rimR", (0.9, 0.8, 0.6), 0.5, 46, (0.75, 0.85, 1.0))
+    area("top", (0, -0.2, 1.3), 0.7, 14)
+
+
+def bake_ao(obs, dist, skip=("Hair_", "Feather", "Eye_")):
+    """环境光遮蔽烘到顶点色（COLOR_0），网页里零成本获得缝隙阴影。"""
+    sc = bpy.context.scene
+    render_setup((64, 64), 24)
+    if sc.world is None:
+        sc.world = bpy.data.worlds.new("W")
+    sc.world.light_settings.distance = dist
+    hid = []
+    for o in obs:
+        if o.type != "MESH":
+            continue
+        nm = o.data.materials[0].name
+        if nm.startswith(skip):
+            o.hide_render = True
+            hid.append(o)
+    for o in obs:
+        if o.type != "MESH" or o in hid or not len(o.data.vertices):
+            continue
+        me = o.data
+        ca = me.color_attributes.new("Col", "BYTE_COLOR", "POINT")
+        me.color_attributes.active_color = ca
+        me.color_attributes.render_color_index = 0
+        for x in bpy.context.selected_objects:
+            x.select_set(False)
+        o.select_set(True)
+        bpy.context.view_layer.objects.active = o
+        bpy.ops.object.bake(type="AO", target="VERTEX_COLORS")
+        n = len(me.vertices)
+        c = np.empty(n * 4, np.float32)
+        ca.data.foreach_get("color", c)
+        c = c.reshape(-1, 4)
+        ao = 0.22 + 0.78 * np.clip(c[:, :1], 0, 1) ** 0.9
+        c = np.concatenate([ao, ao, ao, np.ones((n, 1), np.float32)], 1)
+        ca.data.foreach_set("color", c.astype(np.float32).ravel())
+    for o in hid:
+        o.hide_render = False

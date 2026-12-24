@@ -1,42 +1,52 @@
-# 京剧 · 脸谱与戏服 3D
+# 粉墨 · 京剧脸谱与戏服 3D
 
-用 Blender（Python 脚本）程序化建模京剧脸谱、盔头、髯口与戏服，在网页里用 Three.js 实时展示：可旋转、缩放、切换灯光、摘下盔头/髯口，还能给戏服“换脸”。
+一座可以转着看的戏台：八张脸谱、五套戏服，盔头、髯口、刺绣、身段都由脚本在 Blender 里做出来，网页用 Three.js 实时展示。
 
-## 内容
+在线版：https://liyucheng1997.github.io/449_lab-beijing-opera/
 
-- **脸谱（8）**：关羽红整脸、包拯黑整脸、曹操水白脸、张飞十字门蝴蝶脸、窦尔敦蓝花三块瓦、孙悟空猴脸、项羽寿字眉哭脸、杨贵妃旦角俊扮
-- **戏服（5）**：关羽绿蟒、曹操红蟒、项羽黑靠（带靠旗）、杨贵妃黄女蟒（云肩、长裙）、孙悟空猴衣（虎皮裙、金箍棒）
-- 盔头：夫子盔、相貂（方翅/圆翅）、扎巾、霸王盔、紫金冠 + 翎子 + 狐尾、凤冠（点翠、珠帘、挑子）
-- 髯口：五髯、三髯、满髯、扎髯（黑 / 红）
+## 看什么
 
-## 运行网站
+- **脸谱**：关羽红整脸、包拯黑整脸、曹操水白脸、张飞十字门蝴蝶脸、窦尔敦蓝花三块瓦、孙悟空猴脸、项羽寿字眉哭脸、杨贵妃旦角俊扮。可以按“揉底 → 开眉眼 → 勾口鼻 → 点睛”四步回看一张脸怎么勾成。
+- **戏服**：关羽绿蟒（捋髯端带，旁立青龙偃月刀）、曹操红蟒（抖袖）、项羽黑靠（靠旗、霸王枪）、杨贵妃黄女蟒（云肩、马面裙、折扇）、孙悟空猴衣（金鸡独立、手搭凉棚）。点“讲解”可以逐处看名称和来历。
+- **戏台**：绣幕、宫灯、转台；戏台 / 明场 / 月下三种灯光；锣鼓点由 WebAudio 合成，默认关闭。
+- 可以摘盔头、摘髯口、撤靠旗、放下兵器，也可以给戏服换一张脸。
+
+操作：拖动转台，滚轮或双指缩放，右键（或 Shift）上下平移，左右方向键换人。
+
+链接可直达：`#mask/baozheng`、`#costume/xiangyu`、`#costume/guanyu/zhangfei`（给绿蟒换上张飞的脸）。
+
+## 运行
 
 ```bash
 python -m http.server 8449 --directory site
 ```
 
-然后打开 http://localhost:8449 。在线版：https://liyucheng1997.github.io/449_lab-beijing-opera/
-
-链接可直达：`#mask/baozheng`、`#costume/xiangyu`、`#costume/guanyu/zhangfei`（给绿蟒换上张飞的脸）。
+打开 http://localhost:8449 。
 
 ## 重建模型
 
-需要 Blender 5.0 与 Python（Pillow、numpy、scipy）。
+需要 Blender 5.0 与 Python（numpy、scipy、opencv-python、Pillow）。
 
 ```bash
-powershell -ExecutionPolicy Bypass -File build_all.ps1
+python build_all.py --blender D:/Blender/blender.exe
 ```
 
-## 目录
+`--only textures|sim|heads|costumes|thumbs` 只跑某一步。
+
+## 做法
 
 | 路径 | 作用 |
 | --- | --- |
-| `blender/face_params.py` | 头部比例与五官定位（男 / 女），贴图与建模共用 |
-| `blender/headgen.py`、`sdf.py` | SDF 组合五官 → Surface Nets 网格 → 平滑、减面、正面投影 UV |
-| `blender/heads.py` | 眼球、水纱、髯口发丝卡片、各式盔头 |
-| `blender/costumes.py` | 蟒 / 女蟒 / 大靠 / 猴衣：放样躯干（带垂褶）、袖子与水袖、玉带、靠旗、厚底靴、手 |
-| `textures/masks.py` | 八张脸谱贴图（颜色、粗糙度/金属度、法线） |
-| `textures/fabrics.py` | 刺绣：团龙、如意云、海水江崖、团花牡丹、鱼鳞甲、兽面、靠旗 |
-| `site/` | 网页（Three.js r170，GLB 使用 Draco 压缩） |
+| `sculpt/heads.py`、`hands.py` | 雕刻：按解剖截面插值的面部模壳加眼睑、鼻、唇、耳，八个角色各有骨相；手由指节角度摆出捋髯、兰花指、握兵器等手型 |
+| `blender/face_params.py` | 头型参数与贴图投影，雕刻、贴图、装配共用 |
+| `textures/atelier.py` | 矢量画室：每一笔同时写颜色、厚度、粗糙度、金属度 |
+| `textures/faces.py` | 八张脸谱（柱面展开），分四步 |
+| `textures/motif.py`、`embroider.py` | 刺绣：龙、凤、牡丹、如意云、海水江崖、鱼鳞甲、虎头，绣线有走向，盘金会反光 |
+| `blender/pattern.py`、`garment.py` | 平面剪裁的前后衣片，缝合后套在人台上做布料模拟，人台从平举摆到身段 |
+| `blender/ornament.py`、`headgear.py` | 盔头：绒球、颤簧、珠串、点翠、累丝龙凤、流苏 |
+| `blender/hair.py` | 髯口、耳毛、狐尾、翎子 |
+| `blender/costumes.py` | 成套装配：玉带、云肩、靠、靴、手、兵器、讲解标注点 |
+| `site/js/` | 网页：`stage.js` 灯光镜头后期，`scenery.js` 布景，`looks.js` 材质，`gong.js` 锣鼓，`app.js` 界面 |
+| `tools/shoot.py` | 无头浏览器截图检查 |
 
-纹样为风格化再现，细节以舞台实物为准。
+模型用 Draco 压缩，环境光遮蔽烘在顶点色里。纹样与扮相依据传统程式作了取舍，各流派画法不尽相同，以舞台实物为准。
